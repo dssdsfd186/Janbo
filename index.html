@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>ジャンたっち for WiiU</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js"></script>
+
+  <style>
+    body { background-color: #111827; color: #ffffff; font-family: sans-serif; margin: 0; padding: 10px; -webkit-user-select: none; }
+    button { cursor: pointer; }
+    #lock-screen { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background-color: #111827; z-index: 10000; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+    .code-input { background: #1f2937; border: 2px solid #4b5563; color: #facc15; font-size: 32px; font-weight: bold; text-align: center; width: 200px; padding: 10px; border-radius: 8px; margin-bottom: 20px; }
+    .connect-btn { background: #dc2626; border: none; color: white; font-size: 20px; font-weight: bold; padding: 12px 40px; border-radius: 8px; }
+    #main-app { display: none; }
+    header { background-color: #dc2626; padding: 12px; border-radius: 8px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    header h1 { margin: 0; font-size: 20px; font-weight: bold; }
+    .room-info { font-size: 14px; font-weight: bold; background: rgba(0,0,0,0.3); padding: 5px 10px; border-radius: 4px; }
+    .container { display: flex; }
+    .menu-grid { width: 65%; display: flex; flex-wrap: wrap; gap: 10px; }
+    .menu-btn { width: 47%; height: 120px; background-color: #1f2937; border: 2px solid #374151; border-radius: 12px; color: white; padding: 10px; text-align: left; display: flex; flex-direction: column; justify-content: space-between; }
+    .menu-btn:active { background-color: #374151; }
+    .category { font-size: 11px; background: rgba(220,38,38,0.2); color: #f87171; padding: 2px 6px; border-radius: 4px; width: max-content; }
+    .item-name { font-size: 16px; font-weight: bold; }
+    .price { text-align: right; color: #facc15; font-weight: bold; font-size: 16px; }
+    .cart-area { width: 35%; background-color: #1f2937; border: 2px solid #374151; border-radius: 12px; margin-left: 10px; padding: 10px; display: flex; flex-direction: column; justify-content: space-between; height: 360px; }
+    .cart-title { font-size: 16px; font-weight: bold; border-bottom: 1px solid #4b5563; padding-bottom: 5px; margin-bottom: 10px; }
+    .cart-list { overflow-y: auto; flex-grow: 1; margin-bottom: 10px; }
+    .cart-item { display: flex; justify-content: space-between; align-items: center; background: rgba(55,65,81,0.5); padding: 6px; border-radius: 6px; margin-bottom: 6px; font-size: 14px; }
+    .send-btn { width: 100%; background: #eab308; border: none; color: black; font-weight: bold; font-size: 18px; padding: 12px 0; border-radius: 8px; }
+    .send-btn:disabled { background: #4b5563; color: #9ca3af; }
+    .toast { position: fixed; bottom: -100px; left: 50%; transform: translateX(-50%); background-color: #10b981; color: white; padding: 15px 30px; border-radius: 30px; font-size: 18px; font-weight: bold; transition: bottom 0.3s ease-in-out; z-index: 9999; }
+    .toast.show { bottom: 40px; }
+  </style>
+</head>
+<body>
+
+  <div id="lock-screen">
+    <h2 style="margin-bottom: 10px; font-size: 22px;">厨房の接続コードを入力してください</h2>
+    <input type="number" id="code-input" class="code-input" placeholder="4桁の数字">
+    <button class="connect-btn" onclick="submitCode()">接続する</button>
+  </div>
+
+  <div id="main-app">
+    <header>
+      <h1>ジャンたっち Mini</h1>
+      <div class="room-info" id="connected-room-display">未接続</div>
+    </header>
+
+    <div class="container">
+      <div class="menu-grid">
+        <div class="menu-btn" onclick="addToCart('ポテトフライ', 380)">
+          <span class="category">スピード</span><span class="item-name">ポテトフライ</span><span class="price">380円</span>
+        </div>
+        <div class="menu-btn" onclick="addToCart('からあげ', 450)">
+          <span class="category">スピード</span><span class="item-name">からあげ</span><span class="price">450円</span>
+        </div>
+        <div class="menu-btn" onclick="addToCart('ハイボール', 500)">
+          <span class="category">ドリンク</span><span class="item-name">ハイボール</span><span class="price">500円</span>
+        </div>
+        <div class="menu-btn" onclick="addToCart('コカ・コーラ', 250)">
+          <span class="category">ドリンク</span><span class="item-name">コカ・コーラ</span><span class="price">250円</span>
+        </div>
+      </div>
+
+      <div class="cart-area">
+        <div>
+          <div class="cart-title">🛒 注文箱</div>
+          <div id="cart-list" class="cart-list"></div>
+        </div>
+        <button id="send-btn" class="send-btn" onclick="sendOrder()" disabled>注文を確定する</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="order-toast" class="toast">♪ 注文を送信しました</div>
+
+  <script>
+    // 厨房と同じ公開サーバーに接続
+    var client = new Paho.MQTT.Client("broker.hivemq.com", Number(8000), "u_pad_" + Date.now());
+    var cart = {};
+    var targetCode = "";
+    var isConnected = false;
+
+    client.connect({
+      onSuccess: function() {
+        isConnected = true;
+        console.log("通信準備完了");
+      },
+      useSSL: false
+    });
+
+    function submitCode() {
+      if (!isConnected) {
+        alert("通信の準備中です。数秒待ってから再試行してください。");
+        return;
+      }
+      targetCode = document.getElementById("code-input").value;
+      if (targetCode.length === 4) {
+        document.getElementById("lock-screen").style.display = "none";
+        document.getElementById("main-app").style.display = "block";
+        document.getElementById("connected-room-display").innerText = "接続コード: " + targetCode;
+      } else {
+        alert("4桁の数字を入力してください");
+      }
+    }
+
+    function addToCart(name, price) {
+      if (cart[name]) { cart[name].qty += 1; } else { cart[name] = { price: price, qty: 1 }; }
+      renderCart();
+    }
+
+    function renderCart() {
+      var cartList = document.getElementById("cart-list");
+      var sendBtn = document.getElementById("send-btn");
+      cartList.innerHTML = "";
+      var keys = Object.keys(cart);
+      if (keys.length === 0) { sendBtn.disabled = true; return; }
+      sendBtn.disabled = false;
+      for (var i = 0; i < keys.length; i++) {
+        var name = keys[i]; var item = cart[name];
+        var div = document.createElement("div");
+        div.className = "cart-item";
+        div.innerHTML = "<div>" + name + "<br><small style='color:#9ca3af'>" + (item.price * item.qty) + "円</small></div><span style='background:#eab308; color:black; padding:2px 8px; border-radius:10px; font-weight:bold;'>×" + item.qty + "</span>";
+        cartList.appendChild(div);
+      }
+    }
+
+    function sendOrder() {
+      var items = [];
+      var keys = Object.keys(cart);
+      for (var i = 0; i < keys.length; i++) {
+        items.push({ name: keys[i], quantity: cart[keys[i]].qty });
+      }
+
+      // 送信するデータを作る
+      var orderData = {
+        id: Date.now().toString(),
+        orderedAt: new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }),
+        items: items
+      };
+
+      // 4桁のコードを宛先にしてインターネット経由で送信
+      var message = new Paho.MQTT.Message(JSON.stringify(orderData));
+      message.destinationName = "jantouch/room/" + targetCode;
+      client.send(message);
+
+      cart = {};
+      renderCart();
+
+      var toast = document.getElementById("order-toast");
+      toast.className = "toast show";
+      setTimeout(function() { toast.className = "toast"; }, 2500);
+    }
+  </script>
+</body>
+</html>

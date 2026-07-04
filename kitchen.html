@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <title>厨房・伝票モニター (サーバー不要版)</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js"></script>
+</head>
+<body class="min-h-screen bg-slate-950 text-slate-100 p-6">
+
+  <header class="border-b border-slate-800 pb-4 mb-6 flex justify-between items-center">
+    <h1 class="text-3xl font-extrabold text-emerald-400 tracking-wider">🍳 厨房・伝票モニター</h1>
+    <div class="bg-slate-800 px-6 py-2 rounded-xl border border-slate-700">
+      <span class="text-xs text-slate-400 block font-bold">ジャンたっち接続コード</span>
+      <span id="connect-code-display" class="text-2xl font-black text-yellow-400 tracking-widest">発行中...</span>
+    </div>
+  </header>
+
+  <div id="order-container" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6"></div>
+
+  <script>
+    // 起動時にランダムな4桁のコードを生成
+    const connectCode = Math.floor(1000 + Math.random() * 9000).toString();
+    document.getElementById("connect-code-display").innerText = connectCode;
+
+    // 無料の公開共通サーバーに接続 (WebSocket経由)
+    const client = new Paho.MQTT.Client("broker.hivemq.com", Number(8000), "kitchen_" + Date.now());
+
+    client.onConnectionLost = (responseObject) => {
+      if (responseObject.errorCode !== 0) console.log("切断されました:" + responseObject.errorMessage);
+    };
+
+    // メッセージ（注文）が届いたときの処理
+    client.onMessageArrived = (message) => {
+      console.log("注文を受信しました");
+      const order = JSON.parse(message.payloadString);
+
+      const card = document.createElement("div");
+      card.id = `order-${order.id}`;
+      card.className = "bg-slate-900 border-2 border-slate-800 rounded-2xl overflow-hidden shadow-xl";
+
+      let itemsHtml = "";
+      order.items.forEach(item => {
+        itemsHtml += `<div class="flex justify-between text-lg"><span class="font-bold">・ ${item.name}</span><span class="font-mono text-emerald-400 font-black">× ${item.quantity}</span></div>`;
+      });
+
+      card.innerHTML = `
+        <div class="bg-slate-800 px-4 py-3 flex justify-between items-center border-b border-slate-700">
+          <span class="text-xl font-black text-yellow-400">客席端末より</span>
+          <span class="text-sm font-mono text-slate-400">${order.orderedAt}</span>
+        </div>
+        <div class="p-4 space-y-2">${itemsHtml}</div>
+        <div class="p-4 bg-slate-900 border-t border-slate-800">
+          <button onclick="completeOrder('${order.id}')" class="w-full bg-emerald-600 hover:bg-emerald-500 font-bold py-2 rounded-xl transition text-white">提供完了</button>
+        </div>
+      `;
+      document.getElementById("order-container").insertBefore(card, document.getElementById("order-container").firstChild);
+
+      // 通知音
+      const audio = new AudioContext();
+      const osc = audio.createOscillator();
+      osc.connect(audio.destination);
+      osc.frequency.setValueAtTime(880, audio.currentTime);
+      osc.start(); osc.stop(audio.currentTime + 0.15);
+    };
+
+    // サーバーに接続開始
+    client.connect({
+      onSuccess: () => {
+        console.log("ネット上の通信空間に接続しました");
+        // 生成した4桁のコード専用の「チャンネル」を監視（購読）する
+        client.subscribe("jantouch/room/" + connectCode);
+      },
+      useSSL: false
+    });
+
+    function completeOrder(id) {
+      const card = document.getElementById(`order-${id}`);
+      if (card) card.remove();
+    }
+  </script>
+</body>
+</html>
